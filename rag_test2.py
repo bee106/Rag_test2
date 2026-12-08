@@ -9,6 +9,7 @@ from langchain_community.document_loaders import (
     PyPDFLoader,
     Docx2txtLoader,
     UnstructuredPowerPointLoader,
+    CSVLoader,
 )
 from langchain.text_splitter import RecursiveCharacterTextSplitter
 from langchain.embeddings import HuggingFaceEmbeddings
@@ -20,6 +21,7 @@ from langserve import RemoteRunnable
 
 BASE_DIR = Path(__file__).resolve().parent
 HISTORY_FILE = BASE_DIR / "chat_history.json"
+DEFAULT_CSV_FILE = BASE_DIR / "indata_kor.csv"
 DEFAULT_LLM_URL = "https://neon-steam-shortage.ngrok-free.dev/llm/"
 MAX_HISTORY_TURNS = 4
 
@@ -64,6 +66,18 @@ def format_chat_history(messages, max_turns=MAX_HISTORY_TURNS):
     return "\n".join(lines)
 
 
+@st.cache_data
+def load_default_csv_docs():
+    if DEFAULT_CSV_FILE.exists() and DEFAULT_CSV_FILE.is_file():
+        try:
+            docs = CSVLoader(file_path=str(DEFAULT_CSV_FILE), encoding="utf-8").load()
+            logger.info(f"Loaded default CSV: {DEFAULT_CSV_FILE.name} ({len(docs)} rows)")
+            return docs
+        except Exception as e:
+            logger.warning(f"기본 CSV 로드 실패: {e}")
+    return []
+
+
 def get_text(docs):
     doc_list = []
     for doc in docs:
@@ -95,16 +109,26 @@ def get_text_chunks(text):
     return text_splitter.split_documents(text)
 
 
-def get_vectorstore(text_chunks):
-    embeddings = HuggingFaceEmbeddings(
+@st.cache_resource
+def get_embeddings():
+    return HuggingFaceEmbeddings(
         model_name="jhgan/ko-sroberta-multitask",
         model_kwargs={"device": "cpu"},
         encode_kwargs={"normalize_embeddings": True},
     )
-    return FAISS.from_documents(text_chunks, embeddings)
+
+
+def build_retriever_from_docs(documents):
+    if not documents:
+        return None
+    text_chunks = get_text_chunks(documents)
+    vectorstore = FAISS.from_documents(text_chunks, get_embeddings())
+    return vectorstore.as_retriever(search_type="mmr", search_kwargs={"k": 6})
 
 
 def format_docs(docs):
+    if not docs:
+        return "관련 참고 자료 없음"
     return "\n\n".join(doc.page_content for doc in docs)
 
 
@@ -112,14 +136,16 @@ def main():
     st.set_page_config(page_title="Streamlit_remote_RAG", page_icon=":books:")
     st.title("_RAG_test4 :red[Q/A Chat]_ :books:")
 
+    default_csv_docs = load_default_csv_docs()
+
     if "messages" not in st.session_state:
         st.session_state["messages"] = load_history_file()
 
-    if "processComplete" not in st.session_state:
-        st.session_state.processComplete = False
+    if "uploaded_docs" not in st.session_state:
+        st.session_state["uploaded_docs"] = []
 
     if "retriever" not in st.session_state:
-        st.session_state.retriever = None
+        st.session_state["retriever"] = build_retriever_from_docs(default_csv_docs)
 
     def print_history():
         for msg in st.session_state.messages:
@@ -131,6 +157,11 @@ def main():
 
     with st.sidebar:
         llm_url = st.text_input("LangServe ngrok URL", value=DEFAULT_LLM_URL).strip()
+        if default_csv_docs:
+            st.caption(f"기본 CSV 연결됨: `{DEFAULT_CSV_FILE.name}`")
+        else:
+            st.caption("`indata_kor.csv` 미감지 (업로드 문서만 사용 가능)")
+
         uploaded_files = st.file_uploader(
             "Upload your file",
             type=["pdf", "docx", "pptx"],
@@ -148,15 +179,11 @@ def main():
         if not uploaded_files:
             st.sidebar.warning("먼저 파일을 업로드해 주세요.")
         else:
-            files_text = get_text(uploaded_files)
-            text_chunks = get_text_chunks(files_text)
-            vectorstore = get_vectorstore(text_chunks)
-            st.session_state["retriever"] = vectorstore.as_retriever(
-                search_type="mmr",
-                verbose=True,
-            )
-            st.session_state.processComplete = True
-            st.sidebar.success("문서 처리가 완료되었습니다.")
+            new_docs = get_text(uploaded_files)
+            st.session_state["uploaded_docs"] = new_docs
+            combined_docs = default_csv_docs + st.session_state["uploaded_docs"]
+            st.session_state["retriever"] = build_retriever_from_docs(combined_docs)
+            st.sidebar.success("기본 CSV + 업로드 문서 반영 완료!")
 
     RAG_PROMPT_TEMPLATE = """당신은 동서울대학교 컴퓨터소프트웨어과 안내 AI 입니다.
 이전 대화 맥락과 검색된 문맥을 사용하여 질문에 맞는 답변을 간결하게 하세요.
@@ -195,13 +222,13 @@ Answer:"""
             )
             chat_container = st.empty()
             chunks = []
+            active_retriever = st.session_state.get("retriever")
 
-            if st.session_state.processComplete and st.session_state["retriever"] is not None:
+            if active_retriever is not None:
                 prompt1 = ChatPromptTemplate.from_template(RAG_PROMPT_TEMPLATE)
-                retriever = st.session_state["retriever"]
                 rag_chain = (
                     {
-                        "context": retriever | format_docs,
+                        "context": active_retriever | format_docs,
                         "question": RunnablePassthrough(),
                         "chat_history": lambda _, h=history_snapshot: h,
                     }
