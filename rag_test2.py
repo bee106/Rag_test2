@@ -213,7 +213,7 @@ Context:
 Question: {question}
 Answer:"""
 
-GENERAL_PROMPT_TEMPLATE = """당신은 친절하고 간결한 AI 입니다.
+    GENERAL_PROMPT_TEMPLATE = """당신은 친절하고 간결한 AI 입니다.
 이전 대화 맥락을 참고하여 질문에 답변해 주세요.
 별도 요청이 없으면 한국어로 답하고, 사용자가 영어 또는 일본어로 해달라고 요청하면 이전 답변을 번역하거나 해당 언어로 오타 없이 자연스럽게 답변하세요.
 
