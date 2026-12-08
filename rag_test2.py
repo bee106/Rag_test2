@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+import tempfile
 import streamlit as st
 import tiktoken
 from loguru import logger
@@ -38,7 +39,10 @@ def load_history_file():
     try:
         data = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
         return [
-            ChatMessage(role=item["role"], content=item["content"])
+            ChatMessage(
+                role="assistant" if item["role"] == "ai" else item["role"],
+                content=item["content"],
+            )
             for item in data
             if "role" in item and "content" in item
         ]
@@ -56,7 +60,7 @@ def save_history_file(messages):
 
 
 def format_chat_history(messages, max_turns=MAX_HISTORY_TURNS):
-    recent = messages[-(max_turns * 2):]
+    recent = messages[-(max_turns * 2) :]
     if not recent:
         return "이전 대화 없음"
     lines = []
@@ -68,39 +72,41 @@ def format_chat_history(messages, max_turns=MAX_HISTORY_TURNS):
 
 @st.cache_data
 def load_default_csv_docs():
-  if DEFAULT_CSV_FILE.exists() and DEFAULT_CSV_FILE.is_file():
-    for enc in ("utf-8", "utf-8-sig", "cp949"):
-      try:
-        docs = CSVLoader(file_path=str(DEFAULT_CSV_FILE), encoding=enc).load()
-        logger.info(
-            f"Loaded default CSV ({enc}): {DEFAULT_CSV_FILE.name}"
-            f" ({len(docs)} rows)"
-        )
-        return docs
-      except Exception as e:
-        logger.warning(f"CSV 로드 시도 실패 ({enc}): {e}")
-  return []
+    if DEFAULT_CSV_FILE.exists() and DEFAULT_CSV_FILE.is_file():
+        for enc in ("utf-8", "utf-8-sig", "cp949"):
+            try:
+                docs = CSVLoader(file_path=str(DEFAULT_CSV_FILE), encoding=enc).load()
+                logger.info(
+                    f"Loaded default CSV ({enc}): {DEFAULT_CSV_FILE.name} ({len(docs)} rows)"
+                )
+                return docs
+            except Exception as e:
+                logger.warning(f"CSV 로드 시도 실패 ({enc}): {e}")
+    return []
 
 
 def get_text(docs):
     doc_list = []
-    for doc in docs:
-        file_name = Path(doc.name).name
-        with open(file_name, "wb") as file:
-            file.write(doc.getvalue())
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_path = Path(tmp_dir)
+        for doc in docs:
+            file_name = Path(doc.name).name
+            saved_path = tmp_path / file_name
+            saved_path.write_bytes(doc.getvalue())
             logger.info(f"Uploaded {file_name}")
-        if file_name.endswith(".pdf"):
-            loader = PyPDFLoader(file_name)
-            documents = loader.load_and_split()
-        elif file_name.endswith(".docx"):
-            loader = Docx2txtLoader(file_name)
-            documents = loader.load_and_split()
-        elif file_name.endswith(".pptx"):
-            loader = UnstructuredPowerPointLoader(file_name)
-            documents = loader.load_and_split()
-        else:
-            continue
-        doc_list.extend(documents)
+
+            if file_name.endswith(".pdf"):
+                loader = PyPDFLoader(str(saved_path))
+                documents = loader.load_and_split()
+            elif file_name.endswith(".docx"):
+                loader = Docx2txtLoader(str(saved_path))
+                documents = loader.load_and_split()
+            elif file_name.endswith(".pptx"):
+                loader = UnstructuredPowerPointLoader(str(saved_path))
+                documents = loader.load_and_split()
+            else:
+                continue
+            doc_list.extend(documents)
     return doc_list
 
 
@@ -153,10 +159,14 @@ def main():
 
     def print_history():
         for msg in st.session_state.messages:
-            st.chat_message(msg.role).write(msg.content)
+            role = "assistant" if msg.role == "ai" else msg.role
+            st.chat_message(role).write(msg.content)
 
     def add_history(role, content):
-        st.session_state.messages.append(ChatMessage(role=role, content=content))
+        normalized_role = "assistant" if role == "ai" else role
+        st.session_state.messages.append(
+            ChatMessage(role=normalized_role, content=content)
+        )
         save_history_file(st.session_state.messages)
 
     with st.sidebar:
@@ -259,7 +269,7 @@ Answer:"""
                 chat_container.markdown("".join(chunks))
 
             final_text = "".join(chunks).strip()
-            add_history("ai", final_text)
+            add_history("assistant", final_text)
 
 
 if __name__ == "__main__":
