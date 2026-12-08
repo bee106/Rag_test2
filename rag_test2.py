@@ -68,14 +68,18 @@ def format_chat_history(messages, max_turns=MAX_HISTORY_TURNS):
 
 @st.cache_data
 def load_default_csv_docs():
-    if DEFAULT_CSV_FILE.exists() and DEFAULT_CSV_FILE.is_file():
-        try:
-            docs = CSVLoader(file_path=str(DEFAULT_CSV_FILE), encoding="utf-8").load()
-            logger.info(f"Loaded default CSV: {DEFAULT_CSV_FILE.name} ({len(docs)} rows)")
-            return docs
-        except Exception as e:
-            logger.warning(f"기본 CSV 로드 실패: {e}")
-    return []
+  if DEFAULT_CSV_FILE.exists() and DEFAULT_CSV_FILE.is_file():
+    for enc in ("utf-8", "utf-8-sig", "cp949"):
+      try:
+        docs = CSVLoader(file_path=str(DEFAULT_CSV_FILE), encoding=enc).load()
+        logger.info(
+            f"Loaded default CSV ({enc}): {DEFAULT_CSV_FILE.name}"
+            f" ({len(docs)} rows)"
+        )
+        return docs
+      except Exception as e:
+        logger.warning(f"CSV 로드 시도 실패 ({enc}): {e}")
+  return []
 
 
 def get_text(docs):
