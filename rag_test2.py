@@ -138,7 +138,7 @@ def format_docs(docs):
 
 def main():
     st.set_page_config(page_title="Streamlit_remote_RAG", page_icon=":four_leaf_clover:")
-    st.title("장은빈의 AI:red[_RAG_test2]_ :four_leaf_clover:")
+    st.title("장은빈의 AI :red[_RAG_test2] :four_leaf_clover:")
 
     default_csv_docs = load_default_csv_docs()
 
