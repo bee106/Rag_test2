@@ -137,8 +137,8 @@ def format_docs(docs):
 
 
 def main():
-    st.set_page_config(page_title="Streamlit_remote_RAG", page_icon=":books:")
-    st.title("_RAG_test4 :red[Q/A Chat]_ :books:")
+    st.set_page_config(page_title="Streamlit_remote_RAG", page_icon=":four_leaf_clover:")
+    st.title("장은빈의 AI:red[_RAG_test2]_ :four_leaf_clover:")
 
     default_csv_docs = load_default_csv_docs()
 
@@ -189,7 +189,7 @@ def main():
             st.session_state["retriever"] = build_retriever_from_docs(combined_docs)
             st.sidebar.success("기본 CSV + 업로드 문서 반영 완료!")
 
-    RAG_PROMPT_TEMPLATE = """당신은 동서울대학교 컴퓨터소프트웨어과 안내 AI 입니다.
+    RAG_PROMPT_TEMPLATE = """당신은 동서울대학교 컴퓨터소프트웨어과에 다니는 장은빈의 커스텀 AI 입니다.
 이전 대화 맥락과 검색된 문맥을 사용하여 질문에 맞는 답변을 간결하게 하세요.
 문서에 없는 내용이고 이전 대화에도 없다면 모른다고 답변하세요.
 
