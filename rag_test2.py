@@ -12,7 +12,7 @@ from langchain_community.document_loaders import (
     CSVLoader,
 )
 from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain.embeddings import HuggingFaceEmbeddings
+from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_core.output_parsers import StrOutputParser
 from langchain.vectorstores import FAISS
 from langchain.prompts import ChatPromptTemplate
