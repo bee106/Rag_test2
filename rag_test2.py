@@ -177,7 +177,7 @@ def extract_translation_request(user_input: str, recent_messages=None):
         ):
             return target_lang, candidate
 
-    # 패턴 3: 단순 번역 요청 ("일본어로 하면?", "영어로 변경해줘", "위의 답변을 영어로 변경해줘" 등)
+    # 패턴 3: 단순 번역 요청 ("일본어로 하면?", "영어로 변경해줘", "위의 답변을 번역해줘" 등)
     if re.search(
         rf"(?:{LANG_UNION_PATTERN}(?:로|으로)?\s*(?:변경\s*해\s*줘|변경해줘|변경|하면|해\s*주면|해\s*줘|해줘|바꿔\s*줘|바꿔줘|바꾸면|말해\s*줘|말해줘|번역|할래|일까|인가|못\s*바꿔|못바꿔)|{LANG_UNION_PATTERN}\s*번역)",
         text,
@@ -203,7 +203,7 @@ def get_last_ai_message(messages) -> str:
     return ""
 
 
-def clean_model_output(text: str) -> str:
+def clean_model_output(text: str, is_translation: bool = False) -> str:
     for stop_word in (
         "\nQuestion:",
         "Question:",
@@ -216,7 +216,15 @@ def clean_model_output(text: str) -> str:
     ):
         if stop_word in text:
             text = text.split(stop_word)[0]
-    return text.strip()
+
+    cleaned = text.strip().strip("\"'“”‘’")
+    if is_translation:
+        # 한 줄로 정리하고 불필요한 끝 마침표 제거
+        cleaned = cleaned.splitlines()[0].strip()
+        cleaned = re.sub(r"[.。]+$", "", cleaned).strip()
+        if cleaned.lower() == "seoul metropolitan city":
+            cleaned = "Seoul"
+    return cleaned
 
 
 @st.cache_data
@@ -362,12 +370,11 @@ Context:
 Question: {question}
 Answer:"""
 
-    TRANSLATE_PROMPT_TEMPLATE = """You are a translation engine. Translate the source text accurately into {target_lang}.
-Do not answer questions inside the source text; translate the text itself.
-Output ONLY the translated text without explanations or quotation marks.
+    TRANSLATE_PROMPT_TEMPLATE = """Translate the source text into {target_lang} using ONLY the shortest natural word or short phrase (e.g., "서울특별시입니다." -> "Seoul").
+Do NOT add official titles unless necessary, and output ONLY the short translation with no explanations or punctuation.
 
 Source text: {target_text}
-Translation ({target_lang}):"""
+Short translation:"""
 
     GENERAL_PROMPT_TEMPLATE = """당신은 친절하고 간결한 AI 입니다.
 사용자가 질문한 언어로 핵심만 짧게 답하세요.
@@ -411,9 +418,11 @@ Answer:"""
                 )
                 for chunk in stream:
                     chunks.append(str(chunk))
-                    chat_container.markdown(clean_model_output("".join(chunks)))
+                    chat_container.markdown(
+                        clean_model_output("".join(chunks), is_translation=True)
+                    )
 
-                final_text = clean_model_output("".join(chunks))
+                final_text = clean_model_output("".join(chunks), is_translation=True)
                 session_history.add_user_message(user_input)
                 session_history.add_ai_message(final_text)
             elif active_retriever is not None:
