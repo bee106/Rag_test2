@@ -5,7 +5,7 @@ import tiktoken
 from loguru import logger
 
 from langchain_core.messages import ChatMessage
-from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.chat_history import BaseChatMessageHistory
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.runnables import RunnablePassthrough
@@ -57,6 +57,20 @@ def save_history_file(messages):
         json.dumps(serialized, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
+
+
+def format_history_messages(messages, max_turns=MAX_HISTORY_TURNS):
+    if not messages:
+        return "이전 대화 없음"
+    recent = list(messages)[-(max_turns * 2):]
+    if not recent:
+        return "이전 대화 없음"
+    lines = []
+    for msg in recent:
+        msg_type = getattr(msg, "type", None) or getattr(msg, "role", "")
+        role_name = "사용자" if msg_type in ("user", "human") else "AI"
+        lines.append(f"{role_name}: {msg.content}")
+    return "\n".join(lines)
 
 
 def get_session_history(session_ids: str) -> BaseChatMessageHistory:
@@ -198,31 +212,27 @@ def main():
             st.session_state["retriever"] = build_retriever_from_docs(combined_docs)
             st.sidebar.success("기본 CSV + 업로드 문서 반영 완료!")
 
-    RAG_PROMPT_TEMPLATE = ChatPromptTemplate.from_messages(
-        [
-            (
-                "system",
-                "당신은 동서울대학교 컴퓨터소프트웨어과에 다니는 장은빈의 커스텀 AI 입니다.\n"
-                "이전 대화 맥락과 검색된 문맥을 사용하여 질문에 맞는 답변을 간결하게 하세요.\n"
-                "문서에 없는 내용이고 이전 대화에도 없다면 모른다고 답변하세요.\n\n"
-                "Context:\n{context}",
-            ),
-            MessagesPlaceholder(variable_name="history"),
-            ("human", "{question}"),
-        ]
-    )
+    RAG_PROMPT_TEMPLATE = """당신은 동서울대학교 컴퓨터소프트웨어과에 다니는 장은빈의 커스텀 AI 입니다.
+이전 대화 맥락과 검색된 문맥을 사용하여 질문에 맞는 답변을 간결하게 하세요.
+문서에 없는 내용이고 이전 대화에도 없다면 모른다고 답변하세요.
 
-    GENERAL_PROMPT_TEMPLATE = ChatPromptTemplate.from_messages(
-        [
-            (
-                "system",
-                "당신은 친절하고 간결한 AI 입니다.\n"
-                "이전 대화 맥락을 참고하여 질문에 답변해 주세요.",
-            ),
-            MessagesPlaceholder(variable_name="history"),
-            ("human", "{input}"),
-        ]
-    )
+이전 대화:
+{chat_history}
+
+Context:
+{context}
+
+Question: {question}
+Answer:"""
+
+    GENERAL_PROMPT_TEMPLATE = """당신은 친절하고 간결한 AI 입니다.
+이전 대화 맥락을 참고하여 질문에 답변해 주세요.
+
+이전 대화:
+{chat_history}
+
+Question: {input}
+Answer:"""
 
     print_history()
 
@@ -241,11 +251,13 @@ def main():
             config = {"configurable": {"session_id": DEFAULT_SESSION_ID}}
 
             if active_retriever is not None:
+                prompt1 = ChatPromptTemplate.from_template(RAG_PROMPT_TEMPLATE)
                 rag_chain = (
                     RunnablePassthrough.assign(
-                        context=lambda x: format_docs(active_retriever.invoke(x["question"]))
+                        context=lambda x: format_docs(active_retriever.invoke(x["question"])),
+                        chat_history=lambda x: format_history_messages(x.get("history", [])),
                     )
-                    | RAG_PROMPT_TEMPLATE
+                    | prompt1
                     | llm
                     | StrOutputParser()
                 )
@@ -257,7 +269,15 @@ def main():
                 )
                 stream = chain_with_memory.stream({"question": user_input}, config=config)
             else:
-                chain = GENERAL_PROMPT_TEMPLATE | llm | StrOutputParser()
+                prompt2 = ChatPromptTemplate.from_template(GENERAL_PROMPT_TEMPLATE)
+                chain = (
+                    RunnablePassthrough.assign(
+                        chat_history=lambda x: format_history_messages(x.get("history", [])),
+                    )
+                    | prompt2
+                    | llm
+                    | StrOutputParser()
+                )
                 chain_with_memory = RunnableWithMessageHistory(
                     chain,
                     get_session_history,
