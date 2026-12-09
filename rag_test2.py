@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 import streamlit as st
 import tiktoken
@@ -22,8 +23,10 @@ from langchain_community.vectorstores import FAISS
 from langserve import RemoteRunnable
 
 BASE_DIR = Path(__file__).resolve().parent
+HISTORY_FILE = BASE_DIR / "chat_history.json"
 DEFAULT_CSV_FILE = BASE_DIR / "indata_kor.csv"
 DEFAULT_LLM_URL = "https://neon-steam-shortage.ngrok-free.dev/llm/"
+MAX_HISTORY_TURNS = 4
 DEFAULT_SESSION_ID = "abc123"
 
 
@@ -33,9 +36,38 @@ def tiktoken_len(text):
     return len(tokens)
 
 
+def load_history_file():
+    if not HISTORY_FILE.exists():
+        return []
+    try:
+        data = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
+        return [
+            ChatMessage(role=item["role"], content=item["content"])
+            for item in data
+            if "role" in item and "content" in item
+        ]
+    except Exception as e:
+        logger.warning(f"히스토리 불러오기 실패: {e}")
+        return []
+
+
+def save_history_file(messages):
+    serialized = [{"role": msg.role, "content": msg.content} for msg in messages]
+    HISTORY_FILE.write_text(
+        json.dumps(serialized, ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+
+
 def get_session_history(session_ids: str) -> BaseChatMessageHistory:
     if session_ids not in st.session_state["store"]:
-        st.session_state["store"][session_ids] = ChatMessageHistory()
+        history = ChatMessageHistory()
+        for msg in st.session_state.get("messages", [])[-(MAX_HISTORY_TURNS * 2):]:
+            if msg.role in ("user", "human"):
+                history.add_user_message(msg.content)
+            else:
+                history.add_ai_message(msg.content)
+        st.session_state["store"][session_ids] = history
     return st.session_state["store"][session_ids]
 
 
@@ -109,11 +141,6 @@ def format_docs(docs):
     return "\n\n".join(doc.page_content for doc in docs)
 
 
-def print_message():
-    for msg in st.session_state["messages"]:
-        st.chat_message(msg.role).write(msg.content)
-
-
 def main():
     st.set_page_config(page_title="Streamlit_remote_RAG", page_icon=":four_leaf_clover:")
     st.title("장은빈의 AI :red[_RAG_test2] :four_leaf_clover:")
@@ -121,7 +148,7 @@ def main():
     default_csv_docs = load_default_csv_docs()
 
     if "messages" not in st.session_state:
-        st.session_state["messages"] = []
+        st.session_state["messages"] = load_history_file()
 
     if "store" not in st.session_state:
         st.session_state["store"] = dict()
@@ -132,10 +159,16 @@ def main():
     if "retriever" not in st.session_state:
         st.session_state["retriever"] = build_retriever_from_docs(default_csv_docs)
 
+    def print_history():
+        for msg in st.session_state.messages:
+            st.chat_message(msg.role).write(msg.content)
+
+    def add_history(role, content):
+        st.session_state.messages.append(ChatMessage(role=role, content=content))
+        save_history_file(st.session_state.messages)
+
     with st.sidebar:
         llm_url = st.text_input("LangServe ngrok URL", value=DEFAULT_LLM_URL).strip()
-        session_id = st.text_input("Session ID", value=DEFAULT_SESSION_ID).strip() or DEFAULT_SESSION_ID
-
         if default_csv_docs:
             st.caption(f"기본 CSV 연결됨: `{DEFAULT_CSV_FILE.name}`")
         else:
@@ -151,6 +184,8 @@ def main():
         if st.button("대화 기록 초기화"):
             st.session_state["messages"] = []
             st.session_state["store"] = dict()
+            if HISTORY_FILE.exists():
+                HISTORY_FILE.unlink()
             st.rerun()
 
     if process:
@@ -185,15 +220,15 @@ def main():
                 "이전 대화 맥락을 참고하여 질문에 답변해 주세요.",
             ),
             MessagesPlaceholder(variable_name="history"),
-            ("human", "{question}"),
+            ("human", "{input}"),
         ]
     )
 
-    print_message()
+    print_history()
 
     if user_input := st.chat_input("메세지를 입력해 주세요"):
+        add_history("user", user_input)
         st.chat_message("user").write(user_input)
-        st.session_state["messages"].append(ChatMessage(role="user", content=user_input))
 
         with st.chat_message("assistant"):
             llm = RemoteRunnable(
@@ -203,9 +238,10 @@ def main():
             chat_container = st.empty()
             chunks = []
             active_retriever = st.session_state.get("retriever")
+            config = {"configurable": {"session_id": DEFAULT_SESSION_ID}}
 
             if active_retriever is not None:
-                base_chain = (
+                rag_chain = (
                     RunnablePassthrough.assign(
                         context=lambda x: format_docs(active_retriever.invoke(x["question"]))
                     )
@@ -213,26 +249,29 @@ def main():
                     | llm
                     | StrOutputParser()
                 )
+                chain_with_memory = RunnableWithMessageHistory(
+                    rag_chain,
+                    get_session_history,
+                    input_messages_key="question",
+                    history_messages_key="history",
+                )
+                stream = chain_with_memory.stream({"question": user_input}, config=config)
             else:
-                base_chain = GENERAL_PROMPT_TEMPLATE | llm | StrOutputParser()
+                chain = GENERAL_PROMPT_TEMPLATE | llm | StrOutputParser()
+                chain_with_memory = RunnableWithMessageHistory(
+                    chain,
+                    get_session_history,
+                    input_messages_key="input",
+                    history_messages_key="history",
+                )
+                stream = chain_with_memory.stream({"input": user_input}, config=config)
 
-            chain_with_memory = RunnableWithMessageHistory(
-                base_chain,
-                get_session_history,
-                input_messages_key="question",
-                history_messages_key="history",
-            )
-
-            config = {"configurable": {"session_id": session_id}}
-
-            for chunk in chain_with_memory.stream({"question": user_input}, config=config):
+            for chunk in stream:
                 chunks.append(str(chunk))
                 chat_container.markdown("".join(chunks))
 
             final_text = "".join(chunks).strip()
-            st.session_state["messages"].append(
-                ChatMessage(role="assistant", content=final_text)
-            )
+            add_history("ai", final_text)
 
 
 if __name__ == "__main__":
