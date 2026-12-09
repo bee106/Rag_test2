@@ -135,7 +135,7 @@ def get_text_chunks(text):
 @st.cache_resource
 def get_embeddings():
     return HuggingFaceEmbeddings(
-        model_name="jhgan/ko-sroberta-multitask",
+        model_name="intfloat/multilingual-e5-small",
         model_kwargs={"device": "cpu"},
         encode_kwargs={"normalize_embeddings": True},
     )
@@ -146,7 +146,7 @@ def build_retriever_from_docs(documents):
         return None
     text_chunks = get_text_chunks(documents)
     vectorstore = FAISS.from_documents(text_chunks, get_embeddings())
-    return vectorstore.as_retriever(search_type="mmr", search_kwargs={"k": 6})
+    return vectorstore.as_retriever(search_type="mmr", search_kwargs={"k": 3})
 
 
 def format_docs(docs):
@@ -213,8 +213,11 @@ def main():
             st.sidebar.success("기본 CSV + 업로드 문서 반영 완료!")
 
     RAG_PROMPT_TEMPLATE = """당신은 동서울대학교 컴퓨터소프트웨어과에 다니는 장은빈의 커스텀 AI 입니다.
-이전 대화 맥락과 검색된 문맥을 사용하여 질문에 맞는 답변을 간결하게 하세요.
-문서에 없는 내용이고 이전 대화에도 없다면 모른다고 답변하세요.
+규칙:
+1. 반드시 사용자가 질문한 언어(한국어, 영어, 일본어 등)로 답하세요.
+2. 사용자가 특정 언어로 번역하거나 바꿔달라고 요청하면, '이전 대화'의 직전 답변을 참고하여 요청한 언어로 간결하게 답하세요.
+3. 장은빈에 대한 질문은 Context를 바탕으로 핵심만 1~2문장으로 짧게 답하고, 묻지 않은 부가 설명은 덧붙이지 마세요.
+4. 일반 상식 질문이나 번역 요청에는 자연스럽게 짧게 답하되, 장은빈에 대해 Context와 이전 대화에 없는 사실은 지어내지 말고 모른다고 답하세요.
 
 이전 대화:
 {chat_history}
@@ -226,7 +229,7 @@ Question: {question}
 Answer:"""
 
     GENERAL_PROMPT_TEMPLATE = """당신은 친절하고 간결한 AI 입니다.
-이전 대화 맥락을 참고하여 질문에 답변해 주세요.
+사용자가 질문한 언어로 핵심만 짧게 답하고, 번역 요청 시 이전 대화를 참고하여 요청한 언어로 답하세요.
 
 이전 대화:
 {chat_history}
