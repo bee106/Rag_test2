@@ -134,6 +134,16 @@ def _is_reference_to_previous(candidate: str) -> bool:
     return False
 
 
+def _has_translation_intent(text: str) -> bool:
+    return bool(
+        re.search(
+            r"(?:번역|통역|바꿔\s*줘|바꿔줘|바꾸면|변경\s*해\s*줘|변경해줘|변경|해\s*줘|해줘|해\s*주면|하면)",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
 def extract_translation_request(user_input: str, recent_messages=None):
     """
     반환값: (target_lang, explicit_target_text)
@@ -146,8 +156,16 @@ def extract_translation_request(user_input: str, recent_messages=None):
         return None, None
 
     target_lang = _match_target_lang(text, recent_messages)
+
+    # 언어가 명시되지 않았더라도 "위 답변을 번역해줘" 같은 번역 요청이면 기본값("English") 사용
     if not target_lang:
-        return None, None
+        if re.search(PREV_ANSWER_REF_PATTERN, text) or (
+            _has_translation_intent(text)
+            and re.search(r"(?:위|이전|직전|방금|그거|그것|이거|이것|답변|대답|말|내용)", text)
+        ):
+            target_lang = "English"
+        else:
+            return None, None
 
     # 패턴 1: "<대상>을/를/은/는/도/공백 일본어로/영어로 ..."
     m1 = re.search(
@@ -177,30 +195,15 @@ def extract_translation_request(user_input: str, recent_messages=None):
         ):
             return target_lang, candidate
 
-    # 패턴 3: 단순 번역 요청 ("일본어로 하면?", "영어로 변경해줘", "위의 답변을 번역해줘" 등)
-    if re.search(
-        rf"(?:{LANG_UNION_PATTERN}(?:로|으로)?\s*(?:변경\s*해\s*줘|변경해줘|변경|하면|해\s*주면|해\s*줘|해줘|바꿔\s*줘|바꿔줘|바꾸면|말해\s*줘|말해줘|번역|할래|일까|인가|못\s*바꿔|못바꿔)|{LANG_UNION_PATTERN}\s*번역)",
-        text,
-        re.IGNORECASE,
-    ) or re.fullmatch(rf"\s*{LANG_UNION_PATTERN}\s*[?.!~]*\s*", text, re.IGNORECASE):
+    # 패턴 3: 단순 번역 요청 ("위 답변을 번역해줘", "일본어로 하면?", "영어로 변경해줘" 등)
+    if (
+        _has_translation_intent(text)
+        or re.search(rf"{LANG_UNION_PATTERN}\s*번역", text, re.IGNORECASE)
+        or re.fullmatch(rf"\s*{LANG_UNION_PATTERN}\s*[?.!~]*\s*", text, re.IGNORECASE)
+    ):
         return target_lang, None
 
     return None, None
-
-
-def expand_retrieval_query(question: str) -> str:
-    """'주소' 질문 시 '집주소/거주지' 문맥도 함께 검색되도록 확장"""
-    expanded = question
-    if re.search(r"(?<!집)주소", expanded):
-        expanded = f"{expanded} 집주소 거주지"
-    return expanded
-
-
-def get_last_ai_message(messages) -> str:
-    for msg in reversed(messages):
-        if msg.role not in ("user", "human") and msg.content.strip():
-            return msg.content.strip()
-    return ""
 
 
 def clean_model_output(text: str, is_translation: bool = False) -> str:
@@ -213,13 +216,14 @@ def clean_model_output(text: str, is_translation: bool = False) -> str:
         "Text:",
         "\nSource text:",
         "Source text:",
+        "당신은 동서울대학교",
     ):
         if stop_word in text:
             text = text.split(stop_word)[0]
 
     cleaned = text.strip().strip("\"'“”‘’")
     if is_translation:
-        cleaned = cleaned.splitlines()[0].strip()
+        cleaned = cleaned.splitlines()[0].strip() if cleaned else ""
         cleaned = re.sub(r"[.。]+$", "", cleaned).strip()
     return cleaned
 
