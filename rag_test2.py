@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 import streamlit as st
 import tiktoken
@@ -83,6 +84,35 @@ def get_session_history(session_ids: str) -> BaseChatMessageHistory:
                 history.add_ai_message(msg.content)
         st.session_state["store"][session_ids] = history
     return st.session_state["store"][session_ids]
+
+
+def detect_translation_target(user_input: str):
+    text = user_input.strip()
+    if len(text) > 30:
+        return None
+    patterns = [
+        (r"(영어|english|영문).*?(바꿔|번역|변환|말해|알려)", "English"),
+        (r"(일본어|일어|japanese).*?(바꿔|번역|변환|말해|알려)", "Japanese"),
+        (r"(한국어|한글|korean).*?(바꿔|번역|변환|말해|알려)", "Korean"),
+    ]
+    for pattern, lang in patterns:
+        if re.search(pattern, text, re.IGNORECASE):
+            return lang
+    return None
+
+
+def get_last_ai_message(messages) -> str:
+    for msg in reversed(messages):
+        if msg.role not in ("user", "human") and msg.content.strip():
+            return msg.content.strip()
+    return ""
+
+
+def clean_model_output(text: str) -> str:
+    for stop_word in ("\nQuestion:", "Question:", "\n사용자:", "\nHuman:"):
+        if stop_word in text:
+            text = text.split(stop_word)[0]
+    return text.strip()
 
 
 @st.cache_data
@@ -215,9 +245,8 @@ def main():
     RAG_PROMPT_TEMPLATE = """당신은 동서울대학교 컴퓨터소프트웨어과에 다니는 장은빈의 커스텀 AI 입니다.
 규칙:
 1. 반드시 사용자가 질문한 언어(한국어, 영어, 일본어 등)로 답하세요.
-2. 사용자가 특정 언어로 번역하거나 바꿔달라고 요청하면, '이전 대화'의 직전 답변을 참고하여 요청한 언어로 간결하게 답하세요.
-3. 장은빈에 대한 질문은 Context를 바탕으로 핵심만 1~2문장으로 짧게 답하고, 묻지 않은 부가 설명은 덧붙이지 마세요.
-4. 일반 상식 질문이나 번역 요청에는 자연스럽게 짧게 답하되, 장은빈에 대해 Context와 이전 대화에 없는 사실은 지어내지 말고 모른다고 답하세요.
+2. 장은빈에 대한 질문은 Context를 바탕으로 핵심만 1~2문장으로 짧게 답하고, 묻지 않은 부가 설명은 덧붙이지 마세요.
+3. 일반 상식 질문에는 자연스럽게 1문장으로 짧게 답하고, 장은빈에 대해 Context와 이전 대화에 없는 사실은 모른다고 답하세요.
 
 이전 대화:
 {chat_history}
@@ -228,8 +257,15 @@ Context:
 Question: {question}
 Answer:"""
 
+    TRANSLATE_PROMPT_TEMPLATE = """당신은 전문 번역기입니다.
+아래 원문만 {target_lang}로 자연스럽게 번역해서 번역 결과만 출력하세요.
+설명, 인사, 질문, 부가 문장은 절대 출력하지 마세요.
+
+원문: {text_to_translate}
+번역({target_lang}):"""
+
     GENERAL_PROMPT_TEMPLATE = """당신은 친절하고 간결한 AI 입니다.
-사용자가 질문한 언어로 핵심만 짧게 답하고, 번역 요청 시 이전 대화를 참고하여 요청한 언어로 답하세요.
+사용자가 질문한 언어로 핵심만 짧게 답하세요.
 
 이전 대화:
 {chat_history}
@@ -240,7 +276,6 @@ Answer:"""
     print_history()
 
     if user_input := st.chat_input("메세지를 입력해 주세요"):
-        add_history("user", user_input)
         st.chat_message("user").write(user_input)
 
         with st.chat_message("assistant"):
@@ -253,7 +288,27 @@ Answer:"""
             active_retriever = st.session_state.get("retriever")
             config = {"configurable": {"session_id": DEFAULT_SESSION_ID}}
 
-            if active_retriever is not None:
+            target_lang = detect_translation_target(user_input)
+            last_ai_text = get_last_ai_message(st.session_state["messages"])
+
+            if target_lang and last_ai_text:
+                translate_prompt = ChatPromptTemplate.from_template(TRANSLATE_PROMPT_TEMPLATE)
+                translate_chain = translate_prompt | llm | StrOutputParser()
+                stream = translate_chain.stream(
+                    {
+                        "target_lang": target_lang,
+                        "text_to_translate": last_ai_text,
+                    }
+                )
+                for chunk in stream:
+                    chunks.append(str(chunk))
+                    chat_container.markdown(clean_model_output("".join(chunks)))
+
+                final_text = clean_model_output("".join(chunks))
+                history = get_session_history(DEFAULT_SESSION_ID)
+                history.add_user_message(user_input)
+                history.add_ai_message(final_text)
+            elif active_retriever is not None:
                 prompt1 = ChatPromptTemplate.from_template(RAG_PROMPT_TEMPLATE)
                 rag_chain = (
                     RunnablePassthrough.assign(
@@ -271,6 +326,11 @@ Answer:"""
                     history_messages_key="history",
                 )
                 stream = chain_with_memory.stream({"question": user_input}, config=config)
+                for chunk in stream:
+                    chunks.append(str(chunk))
+                    chat_container.markdown(clean_model_output("".join(chunks)))
+
+                final_text = clean_model_output("".join(chunks))
             else:
                 prompt2 = ChatPromptTemplate.from_template(GENERAL_PROMPT_TEMPLATE)
                 chain = (
@@ -288,12 +348,13 @@ Answer:"""
                     history_messages_key="history",
                 )
                 stream = chain_with_memory.stream({"input": user_input}, config=config)
+                for chunk in stream:
+                    chunks.append(str(chunk))
+                    chat_container.markdown(clean_model_output("".join(chunks)))
 
-            for chunk in stream:
-                chunks.append(str(chunk))
-                chat_container.markdown("".join(chunks))
+                final_text = clean_model_output("".join(chunks))
 
-            final_text = "".join(chunks).strip()
+            add_history("user", user_input)
             add_history("ai", final_text)
 
 
