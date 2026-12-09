@@ -385,11 +385,12 @@ Context:
 Question: {question}
 Answer:"""
 
-    TRANSLATE_PROMPT_TEMPLATE = """Translate the source text into {target_lang}.
-Output ONLY the core word or short phrase in {target_lang}, with no explanations, extra words, or punctuation.
+    TRANSLATE_PROMPT_TEMPLATE = """Extract ONLY the core answer word or short phrase from the text below, and output it in {target_lang}.
+Do NOT translate a full sentence or repeat the whole statement. Output ONLY the short core answer (1~2 words), with no explanations or punctuation.
+Example concept: if the text says "이탈리아의 수도는 로마입니다" and target language is English -> output only "Rome".
 
-Source text: {target_text}
-{target_lang} translation:"""
+Text: {target_text}
+Core answer ({target_lang}):"""
 
     GENERAL_PROMPT_TEMPLATE = """당신은 친절하고 간결한 AI 입니다.
 사용자가 질문한 언어로 핵심만 짧게 답하세요.
