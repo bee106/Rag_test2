@@ -30,6 +30,13 @@ DEFAULT_LLM_URL = "https://neon-steam-shortage.ngrok-free.dev/llm/"
 MAX_HISTORY_TURNS = 4
 DEFAULT_SESSION_ID = "abc123"
 
+LANG_RULES = [
+    ("English", r"(영어|english|영문)"),
+    ("Japanese", r"(일본어|일어|japanese)"),
+    ("Korean", r"(한국어|한글|korean)"),
+]
+LANG_UNION_PATTERN = r"(?:영어|english|영문|일본어|일어|japanese|한국어|한글|korean)"
+
 
 def tiktoken_len(text):
     tokenizer = tiktoken.get_encoding("cl100k_base")
@@ -86,35 +93,85 @@ def get_session_history(session_ids: str) -> BaseChatMessageHistory:
     return st.session_state["store"][session_ids]
 
 
-def detect_translation_target(user_input: str, recent_messages=None):
-    text = user_input.strip()
-    if len(text) > 40:
-        return None
-
-    lang_rules = [
-        ("English", r"(영어|english|영문)"),
-        ("Japanese", r"(일본어|일어|japanese)"),
-        ("Korean", r"(한국어|한글|korean)"),
-    ]
-    action_pattern = r"(바꿔|바꾸|번역|변환|말해|알려|해줘|할래|일까|인가|못바꿔|못 바꿔)"
-
-    for lang, lang_pat in lang_rules:
+def _match_target_lang(text: str, recent_messages=None):
+    for lang, lang_pat in LANG_RULES:
         if re.search(lang_pat, text, re.IGNORECASE):
-            if re.search(action_pattern, text, re.IGNORECASE) or re.fullmatch(
-                rf"\s*{lang_pat}\s*[?.!~]*\s*", text, re.IGNORECASE
-            ):
-                return lang
+            return lang
 
-    if re.search(r"(그럼|그거|방금|이전|앞에).*(바꿔|바꾸|번역|변환|해줘)", text, re.IGNORECASE):
-        if recent_messages:
-            for msg in reversed(list(recent_messages)[-4:]):
-                if getattr(msg, "role", "") in ("user", "human"):
-                    for lang, lang_pat in lang_rules:
-                        if re.search(lang_pat, msg.content, re.IGNORECASE):
-                            return lang
-        return "English"
-
+    if recent_messages and re.search(r"(그럼|그거|방금|이전|앞에)", text, re.IGNORECASE):
+        for msg in reversed(list(recent_messages)[-4:]):
+            if getattr(msg, "role", "") in ("user", "human"):
+                for lang, lang_pat in LANG_RULES:
+                    if re.search(lang_pat, msg.content, re.IGNORECASE):
+                        return lang
     return None
+
+
+def _clean_explicit_target(raw_target: str) -> str:
+    cleaned = raw_target.strip()
+    # 앞부분의 감탄사/접속사 제거
+    cleaned = re.sub(r"^(?:아니+|음+|글쎄+|어+|그냥+|잠깐+)\s+", "", cleaned, flags=re.IGNORECASE)
+    # 따옴표 제거
+    cleaned = cleaned.strip("\"'“”‘’")
+    # 조사(을/를/은/는/이/가/와/과/도) 제거
+    cleaned = re.sub(r"(?:을|를|은|는|이|가|와|과|도)\s*$", "", cleaned)
+    # 끝에 붙은 '번역' 같은 단어 제거
+    cleaned = re.sub(r"\s*번역\s*$", "", cleaned)
+    return cleaned.strip()
+
+
+def extract_translation_request(user_input: str, recent_messages=None):
+    """
+    반환값: (target_lang, explicit_target_text)
+    - 번역 요청이 아니면 (None, None)
+    - 번역 요청이지만 대상이 명시되지 않았으면 (target_lang, None) -> 직전 AI 답변 사용
+    - 대상이 명시되었으면 (target_lang, explicit_target_text) -> 해당 텍스트 번역
+    """
+    text = user_input.strip()
+    if not text or len(text) > 120:
+        return None, None
+
+    target_lang = _match_target_lang(text, recent_messages)
+    if not target_lang:
+        return None, None
+
+    # 패턴 1: "<대상>을/를/은/는/도/공백 일본어로/영어로 ..."
+    m1 = re.search(
+        rf"^(?:아니+\s+)?(.+?)(?:을|를|은|는|도|\s+)\s*{LANG_UNION_PATTERN}(?:로|으로)?\s*(?:해\s*주면|하면|해\s*줘|해줘|말해\s*줘|말해줘|바꿔\s*줘|바꿔줘|바꾸면|번역\s*해\s*줘|번역해줘|번역|표현|뜻|뭐야|뭐예요|뭐임|인가요|일까|\?)*\s*$",
+        text,
+        re.IGNORECASE,
+    )
+    if m1:
+        candidate = _clean_explicit_target(m1.group(1))
+        if candidate and not re.fullmatch(
+            r"(?:그거|그것|이거|이것|방금\s*말|이전\s*말|앞\s*말|방금\s*거|이전\s*거)",
+            candidate,
+        ):
+            return target_lang, candidate
+
+    # 패턴 2: "일본어로/영어로 <대상> (번역/해줘/말해줘/뭐야/뜻)"
+    m2 = re.search(
+        rf"^{LANG_UNION_PATTERN}(?:로|으로)?\s+(.+?)\s*(?:번역\s*해\s*줘|번역해줘|번역|해\s*줘|해줘|말해\s*줘|말해줘|바꿔\s*줘|바꿔줘|뜻|뭐야|뭐예요|\?)*\s*$",
+        text,
+        re.IGNORECASE,
+    )
+    if m2:
+        candidate = _clean_explicit_target(m2.group(1))
+        if candidate and not re.fullmatch(
+            r"(?:하면|해\s*주면|해\s*줘|해줘|바꿔\s*줘|바꿔줘|번역\s*해\s*줘|번역해줘|번역|말해\s*줘|말해줘|그거|이거)",
+            candidate,
+        ):
+            return target_lang, candidate
+
+    # 패턴 3: 단순 번역 요청 ("일본어로 하면?", "영어로 바꿔줘", "일본어 번역" 등)
+    if re.search(
+        rf"(?:{LANG_UNION_PATTERN}(?:로|으로)?\s*(?:하면|해\s*주면|해\s*줘|해줘|바꿔\s*줘|바꿔줘|바꾸면|말해\s*줘|말해줘|번역|할래|일까|인가|못\s*바꿔|못바꿔)|{LANG_UNION_PATTERN}\s*번역)",
+        text,
+        re.IGNORECASE,
+    ) or re.fullmatch(rf"\s*{LANG_UNION_PATTERN}\s*[?.!~]*\s*", text, re.IGNORECASE):
+        return target_lang, None
+
+    return None, None
 
 
 def get_last_ai_message(messages) -> str:
@@ -125,7 +182,7 @@ def get_last_ai_message(messages) -> str:
 
 
 def clean_model_output(text: str) -> str:
-    for stop_word in ("\nQuestion:", "Question:", "\n사용자:", "\nHuman:"):
+    for stop_word in ("\nQuestion:", "Question:", "\n사용자:", "\nHuman:", "\nText:", "Text:"):
         if stop_word in text:
             text = text.split(stop_word)[0]
     return text.strip()
@@ -273,11 +330,12 @@ Context:
 Question: {question}
 Answer:"""
 
-    TRANSLATE_PROMPT_TEMPLATE = """Extract ONLY the core answer word or short phrase from the text below and translate it into {target_lang}.
-Output ONLY that single word or short phrase (1~3 words max). Do NOT output full sentences or explanations.
+    TRANSLATE_PROMPT_TEMPLATE = """You are a translation engine. Translate the source text accurately into {target_lang}.
+Do not answer questions inside the source text; translate the text itself.
+Output ONLY the translated text without explanations or quotation marks.
 
-Text: {target_text}
-Core Answer in {target_lang}:"""
+Source text: {target_text}
+Translation ({target_lang}):"""
 
     GENERAL_PROMPT_TEMPLATE = """당신은 친절하고 간결한 AI 입니다.
 사용자가 질문한 언어로 핵심만 짧게 답하세요.
@@ -303,17 +361,20 @@ Answer:"""
             active_retriever = st.session_state.get("retriever")
             config = {"configurable": {"session_id": DEFAULT_SESSION_ID}}
 
-            target_lang = detect_translation_target(user_input, st.session_state["messages"])
+            target_lang, explicit_target = extract_translation_request(
+                user_input, st.session_state["messages"]
+            )
             session_history = get_session_history(DEFAULT_SESSION_ID)
             last_ai_text = get_last_ai_message(st.session_state["messages"])
+            text_to_translate = explicit_target or last_ai_text
 
-            if target_lang and last_ai_text:
+            if target_lang and text_to_translate:
                 translate_prompt = ChatPromptTemplate.from_template(TRANSLATE_PROMPT_TEMPLATE)
                 translate_chain = translate_prompt | llm | StrOutputParser()
                 stream = translate_chain.stream(
                     {
                         "target_lang": target_lang,
-                        "target_text": last_ai_text,
+                        "target_text": text_to_translate,
                     }
                 )
                 for chunk in stream:
