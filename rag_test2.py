@@ -1,11 +1,15 @@
-import json
 from pathlib import Path
-import tempfile
 import streamlit as st
 import tiktoken
 from loguru import logger
 
 from langchain_core.messages import ChatMessage
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langchain_core.chat_history import BaseChatMessageHistory
+from langchain_core.output_parsers import StrOutputParser
+from langchain_core.runnables import RunnablePassthrough
+from langchain_core.runnables.history import RunnableWithMessageHistory
+from langchain_community.chat_message_histories import ChatMessageHistory
 from langchain_community.document_loaders import (
     PyPDFLoader,
     Docx2txtLoader,
@@ -14,17 +18,13 @@ from langchain_community.document_loaders import (
 )
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_huggingface import HuggingFaceEmbeddings
-from langchain_core.output_parsers import StrOutputParser
 from langchain_community.vectorstores import FAISS
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.runnables import RunnablePassthrough
 from langserve import RemoteRunnable
 
 BASE_DIR = Path(__file__).resolve().parent
-HISTORY_FILE = BASE_DIR / "chat_history.json"
 DEFAULT_CSV_FILE = BASE_DIR / "indata_kor.csv"
 DEFAULT_LLM_URL = "https://neon-steam-shortage.ngrok-free.dev/llm/"
-MAX_HISTORY_TURNS = 4
+DEFAULT_SESSION_ID = "abc123"
 
 
 def tiktoken_len(text):
@@ -33,41 +33,10 @@ def tiktoken_len(text):
     return len(tokens)
 
 
-def load_history_file():
-    if not HISTORY_FILE.exists():
-        return []
-    try:
-        data = json.loads(HISTORY_FILE.read_text(encoding="utf-8"))
-        return [
-            ChatMessage(
-                role="assistant" if item["role"] == "ai" else item["role"],
-                content=item["content"],
-            )
-            for item in data
-            if "role" in item and "content" in item
-        ]
-    except Exception as e:
-        logger.warning(f"히스토리 불러오기 실패: {e}")
-        return []
-
-
-def save_history_file(messages):
-    serialized = [{"role": msg.role, "content": msg.content} for msg in messages]
-    HISTORY_FILE.write_text(
-        json.dumps(serialized, ensure_ascii=False, indent=2),
-        encoding="utf-8",
-    )
-
-
-def format_chat_history(messages, max_turns=MAX_HISTORY_TURNS):
-    recent = messages[-(max_turns * 2) :]
-    if not recent:
-        return "이전 대화 없음"
-    lines = []
-    for msg in recent:
-        role_name = "사용자" if msg.role in ("user", "human") else "AI"
-        lines.append(f"{role_name}: {msg.content}")
-    return "\n".join(lines)
+def get_session_history(session_ids: str) -> BaseChatMessageHistory:
+    if session_ids not in st.session_state["store"]:
+        st.session_state["store"][session_ids] = ChatMessageHistory()
+    return st.session_state["store"][session_ids]
 
 
 @st.cache_data
@@ -77,7 +46,8 @@ def load_default_csv_docs():
             try:
                 docs = CSVLoader(file_path=str(DEFAULT_CSV_FILE), encoding=enc).load()
                 logger.info(
-                    f"Loaded default CSV ({enc}): {DEFAULT_CSV_FILE.name} ({len(docs)} rows)"
+                    f"Loaded default CSV ({enc}): {DEFAULT_CSV_FILE.name}"
+                    f" ({len(docs)} rows)"
                 )
                 return docs
             except Exception as e:
@@ -87,26 +57,23 @@ def load_default_csv_docs():
 
 def get_text(docs):
     doc_list = []
-    with tempfile.TemporaryDirectory() as tmp_dir:
-        tmp_path = Path(tmp_dir)
-        for doc in docs:
-            file_name = Path(doc.name).name
-            saved_path = tmp_path / file_name
-            saved_path.write_bytes(doc.getvalue())
+    for doc in docs:
+        file_name = Path(doc.name).name
+        with open(file_name, "wb") as file:
+            file.write(doc.getvalue())
             logger.info(f"Uploaded {file_name}")
-
-            if file_name.endswith(".pdf"):
-                loader = PyPDFLoader(str(saved_path))
-                documents = loader.load_and_split()
-            elif file_name.endswith(".docx"):
-                loader = Docx2txtLoader(str(saved_path))
-                documents = loader.load_and_split()
-            elif file_name.endswith(".pptx"):
-                loader = UnstructuredPowerPointLoader(str(saved_path))
-                documents = loader.load_and_split()
-            else:
-                continue
-            doc_list.extend(documents)
+        if file_name.endswith(".pdf"):
+            loader = PyPDFLoader(file_name)
+            documents = loader.load_and_split()
+        elif file_name.endswith(".docx"):
+            loader = Docx2txtLoader(file_name)
+            documents = loader.load_and_split()
+        elif file_name.endswith(".pptx"):
+            loader = UnstructuredPowerPointLoader(file_name)
+            documents = loader.load_and_split()
+        else:
+            continue
+        doc_list.extend(documents)
     return doc_list
 
 
@@ -142,6 +109,11 @@ def format_docs(docs):
     return "\n\n".join(doc.page_content for doc in docs)
 
 
+def print_message():
+    for msg in st.session_state["messages"]:
+        st.chat_message(msg.role).write(msg.content)
+
+
 def main():
     st.set_page_config(page_title="Streamlit_remote_RAG", page_icon=":four_leaf_clover:")
     st.title("장은빈의 AI :red[_RAG_test2] :four_leaf_clover:")
@@ -149,7 +121,10 @@ def main():
     default_csv_docs = load_default_csv_docs()
 
     if "messages" not in st.session_state:
-        st.session_state["messages"] = load_history_file()
+        st.session_state["messages"] = []
+
+    if "store" not in st.session_state:
+        st.session_state["store"] = dict()
 
     if "uploaded_docs" not in st.session_state:
         st.session_state["uploaded_docs"] = []
@@ -157,20 +132,10 @@ def main():
     if "retriever" not in st.session_state:
         st.session_state["retriever"] = build_retriever_from_docs(default_csv_docs)
 
-    def print_history():
-        for msg in st.session_state.messages:
-            role = "assistant" if msg.role == "ai" else msg.role
-            st.chat_message(role).write(msg.content)
-
-    def add_history(role, content):
-        normalized_role = "assistant" if role == "ai" else role
-        st.session_state.messages.append(
-            ChatMessage(role=normalized_role, content=content)
-        )
-        save_history_file(st.session_state.messages)
-
     with st.sidebar:
         llm_url = st.text_input("LangServe ngrok URL", value=DEFAULT_LLM_URL).strip()
+        session_id = st.text_input("Session ID", value=DEFAULT_SESSION_ID).strip() or DEFAULT_SESSION_ID
+
         if default_csv_docs:
             st.caption(f"기본 CSV 연결됨: `{DEFAULT_CSV_FILE.name}`")
         else:
@@ -185,8 +150,7 @@ def main():
 
         if st.button("대화 기록 초기화"):
             st.session_state["messages"] = []
-            if HISTORY_FILE.exists():
-                HISTORY_FILE.unlink()
+            st.session_state["store"] = dict()
             st.rerun()
 
     if process:
@@ -199,37 +163,37 @@ def main():
             st.session_state["retriever"] = build_retriever_from_docs(combined_docs)
             st.sidebar.success("기본 CSV + 업로드 문서 반영 완료!")
 
-    RAG_PROMPT_TEMPLATE = """당신은 동서울대학교 컴퓨터소프트웨어과에 다니는 장은빈의 커스텀 AI 입니다.
-이전 대화 맥락과 검색된 문맥을 사용하여 질문에 맞는 답변을 간결하게 하세요.
-별도 요청이 없으면 한국어로 답하고, 사용자가 영어 또는 일본어로 해달라고 요청하면 이전 답변을 번역하거나 해당 언어로 자연스럽고 정확하게 답변하세요. 언어 가능 여부를 되묻지 마세요.
-문서에 없는 내용이고 이전 대화에도 없다면 모른다고 답변하세요.
+    RAG_PROMPT_TEMPLATE = ChatPromptTemplate.from_messages(
+        [
+            (
+                "system",
+                "당신은 동서울대학교 컴퓨터소프트웨어과에 다니는 장은빈의 커스텀 AI 입니다.\n"
+                "이전 대화 맥락과 검색된 문맥을 사용하여 질문에 맞는 답변을 간결하게 하세요.\n"
+                "문서에 없는 내용이고 이전 대화에도 없다면 모른다고 답변하세요.\n\n"
+                "Context:\n{context}",
+            ),
+            MessagesPlaceholder(variable_name="history"),
+            ("human", "{question}"),
+        ]
+    )
 
-이전 대화:
-{chat_history}
+    GENERAL_PROMPT_TEMPLATE = ChatPromptTemplate.from_messages(
+        [
+            (
+                "system",
+                "당신은 친절하고 간결한 AI 입니다.\n"
+                "이전 대화 맥락을 참고하여 질문에 답변해 주세요.",
+            ),
+            MessagesPlaceholder(variable_name="history"),
+            ("human", "{question}"),
+        ]
+    )
 
-Context:
-{context}
-
-Question: {question}
-Answer:"""
-
-    GENERAL_PROMPT_TEMPLATE = """당신은 친절하고 간결한 AI 입니다.
-이전 대화 맥락을 참고하여 질문에 답변해 주세요.
-별도 요청이 없으면 한국어로 답하고, 사용자가 영어 또는 일본어로 해달라고 요청하면 이전 답변을 번역하거나 해당 언어로 오타 없이 자연스럽게 답변하세요.
-
-이전 대화:
-{chat_history}
-
-Question: {input}
-Answer:"""
-
-    print_history()
+    print_message()
 
     if user_input := st.chat_input("메세지를 입력해 주세요"):
-        history_snapshot = format_chat_history(st.session_state.messages)
-
-        add_history("user", user_input)
         st.chat_message("user").write(user_input)
+        st.session_state["messages"].append(ChatMessage(role="user", content=user_input))
 
         with st.chat_message("assistant"):
             llm = RemoteRunnable(
@@ -241,37 +205,34 @@ Answer:"""
             active_retriever = st.session_state.get("retriever")
 
             if active_retriever is not None:
-                prompt1 = ChatPromptTemplate.from_template(RAG_PROMPT_TEMPLATE)
-                rag_chain = (
-                    {
-                        "context": active_retriever | format_docs,
-                        "question": RunnablePassthrough(),
-                        "chat_history": lambda _, h=history_snapshot: h,
-                    }
-                    | prompt1
+                base_chain = (
+                    RunnablePassthrough.assign(
+                        context=lambda x: format_docs(active_retriever.invoke(x["question"]))
+                    )
+                    | RAG_PROMPT_TEMPLATE
                     | llm
                     | StrOutputParser()
                 )
-                stream = rag_chain.stream(user_input)
             else:
-                prompt2 = ChatPromptTemplate.from_template(GENERAL_PROMPT_TEMPLATE)
-                chain = (
-                    {
-                        "input": RunnablePassthrough(),
-                        "chat_history": lambda _, h=history_snapshot: h,
-                    }
-                    | prompt2
-                    | llm
-                    | StrOutputParser()
-                )
-                stream = chain.stream(user_input)
+                base_chain = GENERAL_PROMPT_TEMPLATE | llm | StrOutputParser()
 
-            for chunk in stream:
-                chunks.append(chunk)
+            chain_with_memory = RunnableWithMessageHistory(
+                base_chain,
+                get_session_history,
+                input_messages_key="question",
+                history_messages_key="history",
+            )
+
+            config = {"configurable": {"session_id": session_id}}
+
+            for chunk in chain_with_memory.stream({"question": user_input}, config=config):
+                chunks.append(str(chunk))
                 chat_container.markdown("".join(chunks))
 
             final_text = "".join(chunks).strip()
-            add_history("assistant", final_text)
+            st.session_state["messages"].append(
+                ChatMessage(role="assistant", content=final_text)
+            )
 
 
 if __name__ == "__main__":
