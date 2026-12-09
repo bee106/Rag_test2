@@ -115,6 +115,16 @@ def _match_target_lang(text: str, recent_messages=None):
     return None
 
 
+def _has_translation_intent(text: str) -> bool:
+    return bool(
+        re.search(
+            r"(?:번역|통역|바꿔\s*줘|바꿔줘|바꾸면|변경\s*해\s*줘|변경해줘|변경|해\s*줘|해줘|해\s*주면|하면)",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
 def _clean_explicit_target(raw_target: str) -> str:
     cleaned = raw_target.strip()
     cleaned = re.sub(r"^(?:아니+|음+|글쎄+|어+|그냥+|잠깐+)\s+", "", cleaned, flags=re.IGNORECASE)
@@ -134,16 +144,6 @@ def _is_reference_to_previous(candidate: str) -> bool:
     return False
 
 
-def _has_translation_intent(text: str) -> bool:
-    return bool(
-        re.search(
-            r"(?:번역|통역|바꿔\s*줘|바꿔줘|바꾸면|변경\s*해\s*줘|변경해줘|변경|해\s*줘|해줘|해\s*주면|하면)",
-            text,
-            re.IGNORECASE,
-        )
-    )
-
-
 def extract_translation_request(user_input: str, recent_messages=None):
     """
     반환값: (target_lang, explicit_target_text)
@@ -157,7 +157,6 @@ def extract_translation_request(user_input: str, recent_messages=None):
 
     target_lang = _match_target_lang(text, recent_messages)
 
-    # 언어가 명시되지 않았더라도 "위 답변을 번역해줘" 같은 번역 요청이면 기본값("English") 사용
     if not target_lang:
         if re.search(PREV_ANSWER_REF_PATTERN, text) or (
             _has_translation_intent(text)
@@ -206,6 +205,21 @@ def extract_translation_request(user_input: str, recent_messages=None):
     return None, None
 
 
+def expand_retrieval_query(question: str) -> str:
+    """'주소' 질문 시 '집주소/거주지' 문맥도 함께 검색되도록 확장"""
+    expanded = question
+    if re.search(r"(?<!집)주소", expanded):
+        expanded = f"{expanded} 집주소 거주지"
+    return expanded
+
+
+def get_last_ai_message(messages) -> str:
+    for msg in reversed(messages):
+        if msg.role not in ("user", "human") and msg.content.strip():
+            return msg.content.strip()
+    return ""
+
+
 def clean_model_output(text: str, is_translation: bool = False) -> str:
     for stop_word in (
         "\nQuestion:",
@@ -226,6 +240,7 @@ def clean_model_output(text: str, is_translation: bool = False) -> str:
         cleaned = cleaned.splitlines()[0].strip() if cleaned else ""
         cleaned = re.sub(r"[.。]+$", "", cleaned).strip()
     return cleaned
+
 
 @st.cache_data
 def load_default_csv_docs():
