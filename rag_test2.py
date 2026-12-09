@@ -219,13 +219,9 @@ def clean_model_output(text: str, is_translation: bool = False) -> str:
 
     cleaned = text.strip().strip("\"'“”‘’")
     if is_translation:
-        # 한 줄로 정리하고 불필요한 끝 마침표 제거
         cleaned = cleaned.splitlines()[0].strip()
         cleaned = re.sub(r"[.。]+$", "", cleaned).strip()
-        if cleaned.lower() == "seoul metropolitan city":
-            cleaned = "Seoul"
     return cleaned
-
 
 @st.cache_data
 def load_default_csv_docs():
@@ -370,11 +366,11 @@ Context:
 Question: {question}
 Answer:"""
 
-    TRANSLATE_PROMPT_TEMPLATE = """Translate the source text into {target_lang} using ONLY the shortest natural word or short phrase (e.g., "서울특별시입니다." -> "Seoul").
-Do NOT add official titles unless necessary, and output ONLY the short translation with no explanations or punctuation.
+    TRANSLATE_PROMPT_TEMPLATE = """Translate the source text into {target_lang}.
+Output ONLY the core word or short phrase in {target_lang}, with no explanations, extra words, or punctuation.
 
 Source text: {target_text}
-Short translation:"""
+{target_lang} translation:"""
 
     GENERAL_PROMPT_TEMPLATE = """당신은 친절하고 간결한 AI 입니다.
 사용자가 질문한 언어로 핵심만 짧게 답하세요.
