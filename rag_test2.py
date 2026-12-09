@@ -266,11 +266,10 @@ Context:
 Question: {question}
 Answer:"""
 
-    TRANSLATE_PROMPT_TEMPLATE = """당신은 이전 대화를 기억하고 요청한 대상만 정확히 {target_lang}로 번역하는 AI입니다.
+    TRANSLATE_PROMPT_TEMPLATE = """당신은 이전 대화를 보고 요청한 내용만 {target_lang}로 번역하는 AI입니다.
 규칙:
-1. '이전 대화'와 '사용자 요청'을 보고, 사용자가 특정 단어나 부분만 지정했으면 그 단어만 {target_lang}로 출력하세요. (예: "서울만 영어로 바꾸면?" -> Seoul)
-2. 특정 단어를 지정하지 않았으면 직전 AI 답변의 핵심 내용만 {target_lang}로 번역하세요.
-3. 설명, 인사, 부가 문장 없이 번역된 결과만 출력하세요.
+1. '이전 대화'의 마지막 AI 답변을 참고하여, 사용자가 지정한 핵심 단어나 문장만 {target_lang}로 출력하세요.
+2. 설명, 인사, 부가 문장 없이 번역된 단어 또는 문장만 출력하세요.
 
 이전 대화:
 {chat_history}
