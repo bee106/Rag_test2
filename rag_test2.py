@@ -86,18 +86,34 @@ def get_session_history(session_ids: str) -> BaseChatMessageHistory:
     return st.session_state["store"][session_ids]
 
 
-def detect_translation_target(user_input: str):
+def detect_translation_target(user_input: str, recent_messages=None):
     text = user_input.strip()
-    if len(text) > 30:
+    if len(text) > 40:
         return None
-    patterns = [
-        (r"(영어|english|영문).*?(바꿔|번역|변환|말해|알려)", "English"),
-        (r"(일본어|일어|japanese).*?(바꿔|번역|변환|말해|알려)", "Japanese"),
-        (r"(한국어|한글|korean).*?(바꿔|번역|변환|말해|알려)", "Korean"),
+
+    lang_rules = [
+        ("English", r"(영어|english|영문)"),
+        ("Japanese", r"(일본어|일어|japanese)"),
+        ("Korean", r"(한국어|한글|korean)"),
     ]
-    for pattern, lang in patterns:
-        if re.search(pattern, text, re.IGNORECASE):
-            return lang
+    action_pattern = r"(바꿔|바꾸|번역|변환|말해|알려|해줘|할래|일까|인가|못바꿔|못 바꿔)"
+
+    for lang, lang_pat in lang_rules:
+        if re.search(lang_pat, text, re.IGNORECASE):
+            if re.search(action_pattern, text, re.IGNORECASE) or re.fullmatch(
+                rf"\s*{lang_pat}\s*[?.!~]*\s*", text, re.IGNORECASE
+            ):
+                return lang
+
+    if re.search(r"(그럼|그거|방금|이전|앞에).*(바꿔|바꾸|번역|변환|해줘)", text, re.IGNORECASE):
+        if recent_messages:
+            for msg in reversed(list(recent_messages)[-4:]):
+                if getattr(msg, "role", "") in ("user", "human"):
+                    for lang, lang_pat in lang_rules:
+                        if re.search(lang_pat, msg.content, re.IGNORECASE):
+                            return lang
+        return "English"
+
     return None
 
 
@@ -257,12 +273,11 @@ Context:
 Question: {question}
 Answer:"""
 
-    TRANSLATE_PROMPT_TEMPLATE = """당신은 전문 번역기입니다.
-아래 원문만 {target_lang}로 자연스럽게 번역해서 번역 결과만 출력하세요.
-설명, 인사, 질문, 부가 문장은 절대 출력하지 마세요.
+    TRANSLATE_PROMPT_TEMPLATE = """Translate the following text into {target_lang}.
+Output ONLY the translated text without any explanation, prefix, or extra sentences.
 
-원문: {text_to_translate}
-번역({target_lang}):"""
+Text: {text_to_translate}
+Translation:"""
 
     GENERAL_PROMPT_TEMPLATE = """당신은 친절하고 간결한 AI 입니다.
 사용자가 질문한 언어로 핵심만 짧게 답하세요.
@@ -288,7 +303,7 @@ Answer:"""
             active_retriever = st.session_state.get("retriever")
             config = {"configurable": {"session_id": DEFAULT_SESSION_ID}}
 
-            target_lang = detect_translation_target(user_input)
+            target_lang = detect_translation_target(user_input, st.session_state["messages"])
             last_ai_text = get_last_ai_message(st.session_state["messages"])
 
             if target_lang and last_ai_text:
