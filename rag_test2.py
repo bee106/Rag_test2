@@ -181,7 +181,7 @@ def get_text_chunks(text):
 @st.cache_resource
 def get_embeddings():
     return HuggingFaceEmbeddings(
-        model_name="intfloat/multilingual-e5-small",
+        model_name="jhgan/ko-sroberta-multitask",
         model_kwargs={"device": "cpu"},
         encode_kwargs={"normalize_embeddings": True},
     )
@@ -192,13 +192,45 @@ def build_retriever_from_docs(documents):
         return None
     text_chunks = get_text_chunks(documents)
     vectorstore = FAISS.from_documents(text_chunks, get_embeddings())
-    return vectorstore.as_retriever(search_type="mmr", search_kwargs={"k": 5})
+    return vectorstore.as_retriever(search_type="similarity", search_kwargs={"k": 6})
 
 
 def format_docs(docs):
     if not docs:
         return "관련 참고 자료 없음"
     return "\n\n".join(doc.page_content for doc in docs)
+
+
+def retrieve_context(question: str, retriever, all_docs):
+    stop_words = {
+        "장은빈",
+        "장은빈의",
+        "뭐야",
+        "무엇",
+        "알려줘",
+        "어떻게",
+        "언제",
+        "어디",
+        "누구",
+    }
+    keywords = [w for w in re.findall(r"[가-힣a-zA-Z0-9]{2,}", question) if w not in stop_words]
+
+    matched_docs = []
+    if keywords and all_docs:
+        for doc in all_docs:
+            if any(kw in doc.page_content for kw in keywords):
+                matched_docs.append(doc)
+                if len(matched_docs) >= 3:
+                    break
+
+    vector_docs = retriever.invoke(question) if retriever else []
+    seen = set()
+    merged = []
+    for doc in matched_docs + vector_docs:
+        if doc.page_content not in seen:
+            seen.add(doc.page_content)
+            merged.append(doc)
+    return format_docs(merged[:6])
 
 
 def main():
@@ -216,6 +248,9 @@ def main():
     if "uploaded_docs" not in st.session_state:
         st.session_state["uploaded_docs"] = []
 
+    if "all_docs" not in st.session_state:
+        st.session_state["all_docs"] = default_csv_docs
+
     if "retriever" not in st.session_state:
         st.session_state["retriever"] = build_retriever_from_docs(default_csv_docs)
 
@@ -230,7 +265,7 @@ def main():
     with st.sidebar:
         llm_url = st.text_input("LangServe ngrok URL", value=DEFAULT_LLM_URL).strip()
         if default_csv_docs:
-            st.caption(f"기본 CSV 연결됨: `{DEFAULT_CSV_FILE.name}`")
+            st.caption(f"기본 CSV 연결됨: `{DEFAULT_CSV_FILE.name}` ({len(default_csv_docs)}행)")
         else:
             st.caption("`indata_kor.csv` 미감지 (업로드 문서만 사용 가능)")
 
@@ -255,14 +290,15 @@ def main():
             new_docs = get_text(uploaded_files)
             st.session_state["uploaded_docs"] = new_docs
             combined_docs = default_csv_docs + st.session_state["uploaded_docs"]
+            st.session_state["all_docs"] = combined_docs
             st.session_state["retriever"] = build_retriever_from_docs(combined_docs)
             st.sidebar.success("기본 CSV + 업로드 문서 반영 완료!")
 
     RAG_PROMPT_TEMPLATE = """당신은 동서울대학교 컴퓨터소프트웨어과에 다니는 장은빈의 커스텀 AI 입니다.
 규칙:
 1. 반드시 사용자가 질문한 언어(한국어, 영어, 일본어 등)로 답하세요.
-2. 장은빈의 주소, 연락처, 가족, 개인정보 등 사실 여부는 반드시 Context와 이전 대화에 명시된 내용만 사용하세요. Context와 이전 대화에 없는 개인정보나 사실은 추측하거나 지어내지 말고 "모르겠습니다."라고만 답하세요.
-3. 일반 상식 질문이나 번역 요청에는 Context와 무관하게 간결하게 답하세요.
+2. 장은빈에 관한 질문은 Context와 이전 대화를 바탕으로 핵심만 짧게 답하고, 묻지 않은 부가 설명은 덧붙이지 마세요. Context와 이전 대화에 없는 장은빈의 개인정보·사실은 지어내지 말고 "모르겠습니다."라고만 답하세요.
+3. 일반 상식 질문에는 변명이나 긴 문장 없이 핵심 정답만 짧게 답하세요.
 
 이전 대화:
 {chat_history}
@@ -327,7 +363,11 @@ Answer:"""
                 prompt1 = ChatPromptTemplate.from_template(RAG_PROMPT_TEMPLATE)
                 rag_chain = (
                     RunnablePassthrough.assign(
-                        context=lambda x: format_docs(active_retriever.invoke(x["question"])),
+                        context=lambda x: retrieve_context(
+                            x["question"],
+                            active_retriever,
+                            st.session_state.get("all_docs", []),
+                        ),
                         chat_history=lambda x: format_history_messages(x.get("history", [])),
                     )
                     | prompt1
