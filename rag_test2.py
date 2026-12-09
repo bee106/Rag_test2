@@ -117,13 +117,6 @@ def detect_translation_target(user_input: str, recent_messages=None):
     return None
 
 
-def get_last_ai_message(messages) -> str:
-    for msg in reversed(messages):
-        if msg.role not in ("user", "human") and msg.content.strip():
-            return msg.content.strip()
-    return ""
-
-
 def clean_model_output(text: str) -> str:
     for stop_word in ("\nQuestion:", "Question:", "\n사용자:", "\nHuman:"):
         if stop_word in text:
@@ -262,7 +255,7 @@ def main():
 규칙:
 1. 반드시 사용자가 질문한 언어(한국어, 영어, 일본어 등)로 답하세요.
 2. 장은빈에 대한 질문은 Context를 바탕으로 핵심만 1~2문장으로 짧게 답하고, 묻지 않은 부가 설명은 덧붙이지 마세요.
-3. 일반 상식 질문에는 자연스럽게 1문장으로 짧게 답하고, 장은빈에 대해 Context와 이전 대화에 없는 사실은 모른다고 답하세요.
+3. 간단한 단답형 상식 질문은 핵심 정답만 간결하게 답하고, 장은빈에 대해 Context와 이전 대화에 없는 사실은 모른다고 답하세요.
 
 이전 대화:
 {chat_history}
@@ -273,11 +266,17 @@ Context:
 Question: {question}
 Answer:"""
 
-    TRANSLATE_PROMPT_TEMPLATE = """Translate the following text into {target_lang}.
-Output ONLY the translated text without any explanation, prefix, or extra sentences.
+    TRANSLATE_PROMPT_TEMPLATE = """당신은 이전 대화를 기억하고 요청한 대상만 정확히 {target_lang}로 번역하는 AI입니다.
+규칙:
+1. '이전 대화'와 '사용자 요청'을 보고, 사용자가 특정 단어나 부분만 지정했으면 그 단어만 {target_lang}로 출력하세요. (예: "서울만 영어로 바꾸면?" -> Seoul)
+2. 특정 단어를 지정하지 않았으면 직전 AI 답변의 핵심 내용만 {target_lang}로 번역하세요.
+3. 설명, 인사, 부가 문장 없이 번역된 결과만 출력하세요.
 
-Text: {text_to_translate}
-Translation:"""
+이전 대화:
+{chat_history}
+
+사용자 요청: {user_request}
+번역 결과({target_lang}):"""
 
     GENERAL_PROMPT_TEMPLATE = """당신은 친절하고 간결한 AI 입니다.
 사용자가 질문한 언어로 핵심만 짧게 답하세요.
@@ -304,25 +303,35 @@ Answer:"""
             config = {"configurable": {"session_id": DEFAULT_SESSION_ID}}
 
             target_lang = detect_translation_target(user_input, st.session_state["messages"])
-            last_ai_text = get_last_ai_message(st.session_state["messages"])
 
-            if target_lang and last_ai_text:
+            if target_lang and st.session_state["messages"]:
                 translate_prompt = ChatPromptTemplate.from_template(TRANSLATE_PROMPT_TEMPLATE)
-                translate_chain = translate_prompt | llm | StrOutputParser()
-                stream = translate_chain.stream(
+                translate_chain = (
+                    RunnablePassthrough.assign(
+                        chat_history=lambda x: format_history_messages(x.get("history", [])),
+                    )
+                    | translate_prompt
+                    | llm
+                    | StrOutputParser()
+                )
+                chain_with_memory = RunnableWithMessageHistory(
+                    translate_chain,
+                    get_session_history,
+                    input_messages_key="user_request",
+                    history_messages_key="history",
+                )
+                stream = chain_with_memory.stream(
                     {
                         "target_lang": target_lang,
-                        "text_to_translate": last_ai_text,
-                    }
+                        "user_request": user_input,
+                    },
+                    config=config,
                 )
                 for chunk in stream:
                     chunks.append(str(chunk))
                     chat_container.markdown(clean_model_output("".join(chunks)))
 
                 final_text = clean_model_output("".join(chunks))
-                history = get_session_history(DEFAULT_SESSION_ID)
-                history.add_user_message(user_input)
-                history.add_ai_message(final_text)
             elif active_retriever is not None:
                 prompt1 = ChatPromptTemplate.from_template(RAG_PROMPT_TEMPLATE)
                 rag_chain = (
