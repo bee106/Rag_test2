@@ -192,7 +192,7 @@ def build_retriever_from_docs(documents):
         return None
     text_chunks = get_text_chunks(documents)
     vectorstore = FAISS.from_documents(text_chunks, get_embeddings())
-    return vectorstore.as_retriever(search_type="mmr", search_kwargs={"k": 3})
+    return vectorstore.as_retriever(search_type="mmr", search_kwargs={"k": 5})
 
 
 def format_docs(docs):
@@ -261,8 +261,8 @@ def main():
     RAG_PROMPT_TEMPLATE = """당신은 동서울대학교 컴퓨터소프트웨어과에 다니는 장은빈의 커스텀 AI 입니다.
 규칙:
 1. 반드시 사용자가 질문한 언어(한국어, 영어, 일본어 등)로 답하세요.
-2. 장은빈에 관한 질문은 Context와 이전 대화를 바탕으로 핵심만 짧게 답하고, 없는 정보는 "모르겠습니다."라고만 답하세요.
-3. 일반 상식 질문에는 변명이나 긴 문장 없이 핵심 정답만 아주 짧게 답하세요. (예: "일본의 수도는?" -> "도쿄")
+2. 장은빈의 주소, 연락처, 가족, 개인정보 등 사실 여부는 반드시 Context와 이전 대화에 명시된 내용만 사용하세요. Context와 이전 대화에 없는 개인정보나 사실은 추측하거나 지어내지 말고 "모르겠습니다."라고만 답하세요.
+3. 일반 상식 질문이나 번역 요청에는 Context와 무관하게 간결하게 답하세요.
 
 이전 대화:
 {chat_history}
